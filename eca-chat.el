@@ -2497,6 +2497,8 @@ after it move back with the text."
       (remhash content-id eca-chat-expandable--id->ov)
       ;; Its bar evaporates with its text.
       (delete-region start end)
+      ;; The blocks around it may stack now.
+      (eca-chat--expandable-restack-before start)
       (eca-chat--shift-saved-positions end (- start end)))))
 
 (defun eca-chat--remove-flag (session content-id)
@@ -6153,7 +6155,7 @@ APPROVAL-ID is the tool call whose approval prompt LABEL carries, if any."
   (if (eca-chat--get-expandable-content eca-chat--task-block-id)
       (eca-chat--update-expandable-content eca-chat--task-block-id label body)
     (eca-chat--add-expandable-content eca-chat--task-block-id label body nil
-                                      (overlay-start (eca-chat--task-area-ov))))
+                                      (overlay-start (eca-chat--task-area-ov)) t))
   (overlay-put (eca-chat--get-expandable-content eca-chat--task-block-id)
                'eca-chat--task-approval-id approval-id))
 
@@ -6544,7 +6546,7 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                 (eca-chat--add-expandable-content
                  block-id
                  (propertize msg-text 'font-lock-face 'eca-chat-user-messages-face)
-                 "")
+                 "" nil nil t)
                 (when-let* ((ov (eca-chat--get-expandable-content block-id)))
                   (overlay-put ov 'eca-chat--user-message-id content-id)
                   (overlay-put ov 'eca-chat--timestamp time)
@@ -6627,7 +6629,7 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                (eca-chat--add-expandable-content
                 flag-content-id
                 (eca-chat--flag-line session flag-content-id flag-text)
-                "" nil at-point))
+                "" nil at-point t))
              (when at-point
                (eca-chat--shift-saved-positions at-point
                                                 (- (buffer-size) size))))
@@ -7140,7 +7142,9 @@ prepended region explicitly.  Callers are expected to re-apply
                 (eca-chat--ensure-empty-line-before pos))
                ((and (not (eq (char-before pos) ?\n))
                      (not (eq (char-after pos) ?\n)))
-                (save-excursion (goto-char pos) (insert "\n")))))))
+                (save-excursion (goto-char pos) (insert "\n")))))
+            ;; The last block of the page may stack with the one below.
+            (eca-chat--expandable-restack-before (marker-position m))))
         ;; The saved positions are numbers, in the content below the
         ;; page and its join.
         (eca-chat--shift-saved-positions start (- (marker-position m) start))
