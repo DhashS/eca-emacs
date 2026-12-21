@@ -244,14 +244,17 @@ without text property intervals, which are costly to copy."
     (eca-chat--expandable-text-length text)))
 
 (defun eca-chat--expandable-closing-line (ov-content)
-  "Return the newline ending the last content line of OV-CONTENT.
-Only added when that line has none.  It carries the bar of the block
-unless `eca-chat-expandable-block-arrows'.  Appending content goes
-before it, see `eca-chat--update-expandable-content'."
+  "Return the newline to insert at point, ending the content of OV-CONTENT.
+Only added when its last line has none.  It carries the bar of the
+block unless `eca-chat-expandable-block-arrows', and `eca-no-fontify'
+when the content before it has it, else fontifying the newline would
+run the markdown matchers on each chunk streamed.  Appending content
+goes before it, see `eca-chat--update-expandable-content'."
   (propertize (if eca-chat-expandable-block-arrows
                   "\n"
                 (eca-chat--expandable-content-indented ov-content "\n"))
-              'eca-chat--expandable-closing t))
+              'eca-chat--expandable-closing t
+              'eca-no-fontify (get-text-property (1- (point)) 'eca-no-fontify)))
 
 (defun eca-chat--expandable-content-indented (ov-content string &optional total-length)
   "Return STRING with the content indent of OV-CONTENT as `line-prefix'.
@@ -277,7 +280,18 @@ of a parent.  Without, it shows it again, before content goes after
 the fence."
   (let ((start (overlay-start ov-content))
         (end (overlay-end ov-content)))
-    (when (and end (< start end) (eq (char-before end) ?\n))
+    (when (and end (< start end) (eq (char-before end) ?\n)
+               ;; It runs on each chunk appended to an open block: what
+               ;; can't end with a fence, or has no hidden prefix, stops
+               ;; here, before the whole last line is looked at.
+               (if hide?
+                   (memq (save-excursion
+                           (goto-char (1- end))
+                           (skip-chars-backward " \t" start)
+                           (char-before))
+                         '(?` ?~))
+                 (overlay-get ov-content 'eca-chat--expandable-fence-hidden)))
+      (overlay-put ov-content 'eca-chat--expandable-fence-hidden hide?)
       (save-excursion
         (goto-char (1- end))
         (let* ((bol (max start (line-beginning-position)))
@@ -1260,21 +1274,22 @@ in parent."
                           ov-content content
                           (eca-chat--expandable-text-length text))))
               (if append-content?
-                  ;; Appended in place of the closing line, which goes
-                  ;; back after it unless it ends a line.
-                  (let ((end (overlay-end ov-content)))
+                  ;; Appended before the closing line, which goes once
+                  ;; the content ends a line: one insertion per chunk.
+                  (let* ((end (overlay-end ov-content))
+                         (closing? (and (> end (overlay-start ov-content))
+                                        (get-text-property (1- end) 'eca-chat--expandable-closing)))
+                         (insert-start (if closing? (1- end) end)))
                     (eca-chat--expandable-fence-tail ov-content nil)
-                    (when (and (> end (overlay-start ov-content))
-                               (get-text-property (1- end) 'eca-chat--expandable-closing))
-                      (delete-region (1- end) end))
-                    (let ((insert-start (overlay-end ov-content)))
-                      (goto-char insert-start)
-                      (eca-chat--insert delta)
-                      (unless (bolp)
-                        (eca-chat--insert (eca-chat--expandable-closing-line ov-content)))
-                      (eca-chat--expandable-fence-tail ov-content t)
-                      (eca-chat--expandable-paint-content
-                       ov-label insert-start (overlay-end ov-content))))
+                    (goto-char insert-start)
+                    (eca-chat--insert delta)
+                    (cond
+                     ((and closing? (bolp)) (delete-region (point) (1+ (point))))
+                     ((not (or closing? (bolp)))
+                      (eca-chat--insert (eca-chat--expandable-closing-line ov-content))))
+                    (eca-chat--expandable-fence-tail ov-content t)
+                    (eca-chat--expandable-paint-content
+                     ov-label insert-start (overlay-end ov-content)))
                 (progn
                   (delete-region (overlay-start ov-content) (overlay-end ov-content))
                   (goto-char (overlay-start ov-content))

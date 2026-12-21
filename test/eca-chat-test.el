@@ -4905,7 +4905,11 @@ When FINISH? is non-nil, then its `finished' progress, as live."
               (let ((prefix (eca-chat-test--fence-prefix "b1")))
                 (expect (not (text-property-not-all 0 (length prefix)
                                                     'invisible 'markdown-markup prefix))
-                        :to-be (nth 2 case))))
+                        :to-be (nth 2 case)))
+              ;; Its closing line is left unfontified with it.
+              (expect (get-text-property (1- (overlay-end (eca-chat-test--block-ov-content "b1")))
+                                         'eca-no-fontify)
+                      :to-be (and (nth 1 case) t)))
           (kill-buffer buf)))))
 
   (it "keeps the bar of the parent there, as the empty line has it"
