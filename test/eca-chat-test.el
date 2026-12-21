@@ -4157,6 +4157,44 @@ QUESTION is a pending question plist, or (:tool-call-id ID)."
             (setq-local eca-chat--history-before-cursor nil)
             (eca-chat--refresh-load-older-control)
             (expect (eca-chat--load-older-control-region) :to-be nil))
+        (kill-buffer buf))))
+
+  (it "keeps the chat below it in place while it comes and goes"
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          (session (make-eca--session))
+          (eca-chat-stream-flush-interval nil))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (spy-on 'eca-session :and-return-value session)
+            (spy-on 'eca--session-workspace-folders :and-return-value nil)
+            (spy-on 'eca-chat--align-tables)
+            (spy-on 'eca-chat--beautify-tables)
+            (eca-chat-test--render-user-message buf "new question" "u9")
+            (eca-chat-test--render-assistant-text session buf "new answer")
+            (expect eca-chat--last-user-message-pos
+                    :to-equal (eca-chat--expandable-block-end "u9"))
+            ;; Shown when the opened chat has older pages.
+            (eca-chat--hydrate-opened-chat session buf '(:meta (:beforeCursor "b1")))
+            (expect (eca-chat-test--block-start buf "u9")
+                    :to-equal (cdr (eca-chat--load-older-control-region)))
+            (expect eca-chat--last-user-message-pos
+                    :to-equal (eca-chat--expandable-block-end "u9"))
+            ;; Gone with the last of them.
+            (spy-on 'eca-api-request-async :and-call-fake
+                    (lambda (_session &rest args)
+                      (funcall (plist-get args :success-callback)
+                               (list :contents
+                                     (list '(:role "user" :content (:type "text" :text "old question"
+                                                                          :contentId "u0"))
+                                           '(:role "assistant" :content (:type "text" :text "old answer")))
+                                     :meta '(:beforeCursor nil)))))
+            (eca-chat-load-older-history)
+            (expect (eca-chat--load-older-control-region) :to-be nil)
+            (expect (eca-chat-test--history-text buf)
+                    :to-match (concat "\\`You[^\n]*\nold question\n\nold answer\n\n"
+                                      "You[^\n]*\nnew question\n\nnew answer\n\\'"))
+            (expect eca-chat--last-user-message-pos
+                    :to-equal (eca-chat--expandable-block-end "u9")))
         (kill-buffer buf)))))
 
 (describe "eca-chat--incremental-updates-capability"
@@ -4789,6 +4827,29 @@ When FINISH? is non-nil, then its `finished' progress, as live."
           (eca-chat-test--stream-flush buf)
           (kill-buffer buf)))))
 
+  (it "puts a notice of a subagent in its block, apart from its text"
+    (let ((buf (eca-chat-test--make-render-buffer))
+          (session (make-eca--session)))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (eca-chat-test--subagent-block "sub-1")
+            (dolist (content '(("assistant" "Working.")
+                               ("system" "\nPrompt stopped\n")
+                               ("assistant" "Resumed.")))
+              (eca-chat--render-content session buf (car content)
+                                        (list :type "text" :text (cadr content))
+                                        nil "sub-1" "chat-2"))
+            (expect (eca-chat-test--history-text buf) :not :to-match "Prompt stopped")
+            (eca-chat--expandable-content-toggle "sub-1" t nil)
+            (let ((ov (eca-chat-test--block-ov-content "sub-1")))
+              (expect (buffer-substring-no-properties (overlay-start ov) (overlay-end ov))
+                      :to-match "Working\\.\n\nPrompt stopped\n\nResumed\\.\n\\'")
+              (goto-char (overlay-start ov))
+              (search-forward "Prompt")
+              (expect (get-text-property (point) 'font-lock-face)
+                      :to-be 'eca-chat-system-messages-face)))
+        (kill-buffer buf))))
+
   (it "keeps the assistant text streamed as is"
     (let ((buf (eca-chat-test--make-live-render-buffer ""))
           (session (make-eca--session))
@@ -4804,7 +4865,7 @@ When FINISH? is non-nil, then its `finished' progress, as live."
   "Return the `line-prefix' of the code fence ending the content of block ID."
   (save-excursion
     (goto-char (overlay-end (eca-chat-test--block-ov-content id)))
-    (re-search-backward "^```$")
+    (re-search-backward "^\\(?:```+\\|~~~+\\)$")
     (get-text-property (point) 'line-prefix)))
 
 (describe "eca-chat--expandable-fence-tail"
@@ -4828,6 +4889,24 @@ When FINISH? is non-nil, then its `finished' progress, as live."
               (expect (text-property-any 0 (length prefix) 'invisible 'markdown-markup prefix)
                       :to-be nil)))
         (kill-buffer buf))))
+
+  (it "hides it for any fence markdown hides, not for content too long to fontify"
+    (dolist (case '(("````md\n-a\n````" nil t)
+                    ("~~~\n-a\n~~~" nil t)
+                    ("```\n-a\n```" 5 nil)))
+      (let ((buf (eca-chat-test--make-live-render-buffer ""))
+            (eca-chat-expandable-block-fontify-max-length (nth 1 case)))
+        (unwind-protect
+            (eca-chat--with-current-buffer buf
+              (eca-chat--add-expandable-content
+               "b1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
+               (nth 0 case))
+              (eca-chat--expandable-content-toggle "b1" t nil)
+              (let ((prefix (eca-chat-test--fence-prefix "b1")))
+                (expect (not (text-property-not-all 0 (length prefix)
+                                                    'invisible 'markdown-markup prefix))
+                        :to-be (nth 2 case))))
+          (kill-buffer buf)))))
 
   (it "keeps the bar of the parent there, as the empty line has it"
     (let ((buf (eca-chat-test--make-render-buffer))

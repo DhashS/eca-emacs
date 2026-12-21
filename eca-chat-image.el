@@ -581,25 +581,8 @@ Either way the image is a block, with an empty line on each side."
          (image (and (not parent-tool-call-id)
                      (eca-chat--build-inline-image image-content height))))
     (if parent-tool-call-id
-        ;; The empty line before it depends on the text of the parent
-        ;; after its last nested block, which ends with one: segments
-        ;; record the text before each nested block only.
-        (let* ((ov-label (eca-chat--get-expandable-content parent-tool-call-id))
-               (segments (and ov-label (overlay-get ov-label 'eca-chat--expandable-content-segments)))
-               (ov-content (and ov-label (overlay-get ov-label 'eca-chat--expandable-content-ov-content)))
-               (text (if ov-content
-                         (eca-chat--expandable-text-string
-                          (overlay-get ov-content 'eca-chat--expandable-content-content))
-                       "")))
-          (eca-chat--update-expandable-content
-           parent-tool-call-id nil
-           (concat (let ((tail (substring text (length (eca-chat--segments-total-text segments)))))
-                     (cond ((or (string-empty-p tail) (string-suffix-p "\n\n" tail)) "")
-                           ((string-suffix-p "\n" tail) "\n")
-                           (t "\n\n")))
-                   (eca-chat--image-fallback-string image-content)
-                   "\n\n")
-           t))
+        (eca-chat--append-expandable-paragraph
+         parent-tool-call-id (eca-chat--image-fallback-string image-content))
       (eca-chat--ensure-empty-line-before (eca-chat--content-insertion-point))
       (if image
           (save-excursion

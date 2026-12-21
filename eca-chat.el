@@ -6541,7 +6541,6 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                 (when eca-chat--steered-prompt
                   (setq-local eca-chat--steered-prompt nil)
                   (eca-chat--update-steer-area))
-                (eca-chat--ensure-empty-line-before user-msg-start)
                 (eca-chat--add-expandable-content
                  block-id
                  (propertize msg-text 'font-lock-face 'eca-chat-user-messages-face)
@@ -6570,12 +6569,17 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
             ;; with it: what follows adds one.
             (let ((text (string-trim text "\\(?:[ \t\r]*\n\\)+" "[ \t\r\n]+")))
               (unless (string-empty-p text)
-                (eca-chat--ensure-empty-line-before
-                 (eca-chat--content-insertion-point))
-                (eca-chat--add-text-content
-                 (propertize (concat text "\n")
-                             'font-lock-face 'eca-chat-system-messages-face
-                             'line-height 20)))))
+                (if parent-tool-call-id
+                    ;; A subagent's, in its block.
+                    (eca-chat--append-expandable-paragraph
+                     parent-tool-call-id
+                     (propertize text 'font-lock-face 'eca-chat-system-messages-face))
+                  (eca-chat--ensure-empty-line-before
+                   (eca-chat--content-insertion-point))
+                  (eca-chat--add-text-content
+                   (propertize (concat text "\n")
+                               'font-lock-face 'eca-chat-system-messages-face
+                               'line-height 20))))))
            (_
             (if parent-tool-call-id
                 ;; Subagent: append assistant text to the parent tool call content
@@ -6949,8 +6953,8 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                (setq-local eca-chat--progress-text "")
                (eca-chat--spinner-stop)
                (eca-chat--tool-call-elapsed-stop-all)
-               ;; End the last line of the answer.  A block or notice
-               ;; ends with its own empty line, the next prompt adds one.
+               ;; End the last line of the answer, unless a block or a
+               ;; notice ended it.  The next prompt adds the empty line.
                (unless (save-excursion
                          (goto-char (eca-chat--content-insertion-point))
                          (bolp))
@@ -7158,21 +7162,25 @@ prepended region explicitly.  Callers are expected to re-apply
   "Insert or remove the clickable \"Load older messages\" control.
 Shown at the top of the buffer only when an older page is available
 \(`eca-chat--history-before-cursor' is non-nil)."
-  (let ((inhibit-read-only t))
+  (let ((inhibit-read-only t)
+        (size (buffer-size)))
     (save-excursion
       (when-let* ((region (eca-chat--load-older-control-region)))
         (delete-region (car region) (cdr region)))
       (when eca-chat--history-before-cursor
         (goto-char (point-min))
-        (let ((beg (point)))
-          (eca-chat--insert
-           (eca-buttonize
-            eca-chat-mode-map
-            (propertize "Load older messages"
-                        'font-lock-face 'eca-chat-load-more-face)
-            #'eca-chat-load-older-history)
-           "\n")
-          (put-text-property beg (point) 'eca-chat-load-older t))))))
+        ;; The first block of the chat must start after the control.
+        (eca-chat--with-overlays-pushed-past (point)
+          (let ((beg (point)))
+            (eca-chat--insert
+             (eca-buttonize
+              eca-chat-mode-map
+              (propertize "Load older messages"
+                          'font-lock-face 'eca-chat-load-more-face)
+              #'eca-chat-load-older-history)
+             "\n")
+            (put-text-property beg (point) 'eca-chat-load-older t)))))
+    (eca-chat--shift-saved-positions (point-min) (- (buffer-size) size))))
 
 (defun eca-chat-load-older-history ()
   "Load and prepend the previous (older) page of this chat's history."

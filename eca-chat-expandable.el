@@ -285,8 +285,12 @@ the fence."
           (when (and (stringp prefix)
                      (< bol (1- end))
                      (or (not hide?)
-                         (string-match-p "\\`[ \t]*\\(?:```\\|~~~\\)[ \t]*\\'"
-                                         (buffer-substring-no-properties bol (1- end)))))
+                         ;; Markdown hides no fence of content too long
+                         ;; to fontify.
+                         (and (not (get-text-property bol 'eca-no-fontify))
+                              (progn
+                                (goto-char bol)
+                                (looking-at-p "[ \t]*\\(?:`\\{3,\\}\\|~\\{3,\\}\\)[ \t]*$")))))
             (let ((new (copy-sequence prefix))
                   (keep (min (length prefix)
                              (length (or (and (< end (point-max))
@@ -1093,6 +1097,30 @@ blocks are removed too."
 (defun eca-chat--segments-children (segments)
   "Return all child specs from SEGMENTS."
   (-filter (lambda (seg) (eq 'child (plist-get seg :type))) segments))
+
+(defun eca-chat--append-expandable-paragraph (id string)
+  "Append STRING to the content of block ID as a paragraph of its own.
+Like a notice or an image of a subagent, with an empty line on each
+side, as the text appended after it adds none."
+  ;; The empty line before it depends on the text of the block after
+  ;; its last nested block, which ends with one: segments record the
+  ;; text before each nested block only.
+  (let* ((ov-label (eca-chat--get-expandable-content id))
+         (segments (and ov-label (overlay-get ov-label 'eca-chat--expandable-content-segments)))
+         (ov-content (and ov-label (overlay-get ov-label 'eca-chat--expandable-content-ov-content)))
+         (text (if ov-content
+                   (eca-chat--expandable-text-string
+                    (overlay-get ov-content 'eca-chat--expandable-content-content))
+                 ""))
+         (tail (substring text (length (eca-chat--segments-total-text segments)))))
+    (eca-chat--update-expandable-content
+     id nil
+     (concat (cond ((or (string-empty-p tail) (string-suffix-p "\n\n" tail)) "")
+                   ((string-suffix-p "\n" tail) "\n")
+                   (t "\n\n"))
+             string
+             "\n\n")
+     t)))
 
 (defun eca-chat--add-expandable-content (id label content &optional parent-id at-point)
   "Add LABEL to the chat current position for ID as a interactive text.
