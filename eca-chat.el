@@ -1150,6 +1150,9 @@ Set when that line shows for a turn that ended, nil again when the
 next turn starts.  Meanwhile the mode line leaves out the
 `:elapsed-time' and `:tps' modules, which would tell them again.
 See `eca-chat--insert-turn-usage'.")
+(defvar-local eca-chat--turn-sources nil
+  "The sources cited by the answer of the running turn, newest first.
+Each is a (URL . TITLE) cons.  See `eca-chat--insert-turn-sources'.")
 (defvar-local eca-chat--modeline-timer nil
   "Timer that refreshes the mode-line every second during loading.")
 (defvar-local eca-chat--mode-line-layout-cache nil
@@ -2395,6 +2398,7 @@ Recovery path for a corrupted prompt block (see #305)."
     (setq-local eca-chat--modeline-timer nil))
   (setq-local eca-chat--chat-loading nil)
   (setq-local eca-chat--turn-usage-told nil)
+  (setq-local eca-chat--turn-sources nil)
   (eca-chat--clear-unread)
   (setq-local eca-chat--steered-prompt nil)
   (setq-local eca-chat--queued-prompt nil)
@@ -2540,6 +2544,9 @@ LOADING can be t (loading), \\='stopping (stop in progress), or nil (idle)."
        ;; A new turn: the mode line tells its time and speed again,
        ;; not the speed of the previous turn's last response.
        (setq-local eca-chat--turn-usage-told nil)
+       ;; Its answer doesn't list the sources of a turn whose stop the
+       ;; server never confirmed.
+       (setq-local eca-chat--turn-sources nil)
        (setq-local eca-chat--message-output-tps nil)
        (let ((buf (current-buffer))
              (timer nil))
@@ -4662,12 +4669,44 @@ select the resulting window."
     (goto-char (eca-chat--content-insertion-point))
     (setq-local eca-chat--last-user-message-pos (point))))
 
-(defun eca-chat--add-header (content)
-  "Add CONTENT to the chat just after last user input."
-  (when eca-chat--last-user-message-pos
-    (save-excursion
-      (goto-char eca-chat--last-user-message-pos)
-      (eca-chat--insert content))))
+(defun eca-chat--source-line (url title)
+  "Return the line of the source at URL named TITLE, cited by an answer.
+RET or a click anywhere on it opens URL, hovering it shows URL."
+  (let* ((line (eca-buttonize-link eca-chat-mode-map
+                                   (concat "🌐 " (if (string-empty-p (or title ""))
+                                                    url
+                                                  title))
+                                   (lambda () (browse-url url))))
+         ;; Made for this line alone by `eca--buttonize'.
+         (keymap (get-text-property 0 'keymap line)))
+    ;; A click opens it even when `eca-buttons-allow-mouse' is nil, as
+    ;; it opens the links in answers: `follow-link' makes a short
+    ;; `mouse-1' click a `mouse-2' one, a longer one still selects.
+    (define-key keymap [mouse-2] (lookup-key keymap (kbd "RET")))
+    (add-text-properties 0 (length line)
+                         (list 'follow-link t 'mouse-face 'highlight 'help-echo url)
+                         line)
+    line))
+
+(defun eca-chat--insert-turn-sources ()
+  "Insert the sources the answer of the turn cited, under the answer.
+One line each, in the order of their first citation.  The server
+sends them while the answer streams, as `url' contents.  The copy
+scope of the answer ends before them, see `eca-chat-copy-at-point'."
+  (when-let* ((sources (reverse eca-chat--turn-sources)))
+    (setq-local eca-chat--turn-sources nil)
+    (eca-chat--refresh-copy-scopes)
+    (setq-local eca-chat--last-response-copy-start nil)
+    (setq-local eca-chat--last-response-copy-kind 'break)
+    (eca-chat--ensure-empty-line-before (eca-chat--content-insertion-point))
+    ;; Like answer text, the list leaves its last line open.  Its
+    ;; titles show as sent, not as markdown, which would drop their
+    ;; hover help and highlight too.
+    (eca-chat--add-text-content
+     (propertize (mapconcat (lambda (source)
+                              (eca-chat--source-line (car source) (cdr source)))
+                            sources "\n")
+                 'eca-no-fontify t))))
 
 (defun eca-chat--align-tables (&optional from)
   "Align all markdown tables in the chat content area.
@@ -6577,14 +6616,11 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                 ;; "finished" progress arm below.
                 (eca-chat--schedule-fontify)))))))
       ("url"
-       (unless parent-tool-call-id
-         (eca-chat--add-header
-          (concat "🌐 "
-                  (eca-buttonize-link
-                   eca-chat-mode-map
-                   (plist-get content :title)
-                   (lambda () (browse-url (plist-get content :url))))
-                  "\n\n"))))
+       ;; Listed once the turn finishes, see `eca-chat--insert-turn-sources'.
+       (let ((url (plist-get content :url)))
+         (unless (or parent-tool-call-id
+                     (assoc url eca-chat--turn-sources))
+           (push (cons url (plist-get content :title)) eca-chat--turn-sources))))
       ("image"
        (eca-chat--render-image-content content parent-tool-call-id))
       ("flag"
@@ -6904,6 +6940,7 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                  (eca-chat--refresh-progress chat-buffer))))
             (eca-chat--refresh-progress chat-buffer))
            ("finished"
+            (eca-chat--insert-turn-sources)
             (pcase eca-chat--chat-loading
               ('stopping
                ;; Stopped prompt confirmed — minimal cleanup, no trailing newline

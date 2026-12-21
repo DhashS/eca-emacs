@@ -4356,6 +4356,22 @@ QUESTION is a pending question plist, or (:tool-call-id ID)."
   "Return the text of the turn usage line of CONTENT, or nil."
   (-some-> (eca-chat--turn-usage-line content) (substring-no-properties)))
 
+(defun eca-chat-test--finish-turn (buf &optional loading)
+  "Render into BUF the `finished' progress ending a live turn.
+LOADING is the state of the chat then: t by default, `stopping' once
+stopped."
+  (eca-chat--with-current-buffer buf
+    (setq-local eca-chat--chat-loading (or loading t))
+    (spy-on 'eca-chat--font-lock-ensure)
+    (spy-on 'eca-chat--align-tables)
+    (spy-on 'eca-chat--beautify-tables)
+    (spy-on 'eca-chat--refresh-progress)
+    (spy-on 'eca-chat--set-chat-loading)
+    (spy-on 'eca-chat--send-steered-prompt)
+    (spy-on 'eca-chat--send-queued-prompt)
+    (eca-chat--render-content
+     (make-eca--session) buf "system" (list :type "progress" :state "finished") nil)))
+
 (defun eca-chat-test--render-turn (buf answer &optional finish?)
   "Render into BUF the ANSWER of a turn, then its `turnUsage' content.
 When FINISH? is non-nil, then its `finished' progress, as live."
@@ -4364,16 +4380,7 @@ When FINISH? is non-nil, then its `finished' progress, as live."
       (eca-chat-test--render-assistant-text session buf answer)
       (eca-chat--render-content session buf "system" eca-chat-test--turn-usage nil)
       (when finish?
-        (setq-local eca-chat--chat-loading t)
-        (spy-on 'eca-chat--font-lock-ensure)
-        (spy-on 'eca-chat--align-tables)
-        (spy-on 'eca-chat--beautify-tables)
-        (spy-on 'eca-chat--refresh-progress)
-        (spy-on 'eca-chat--set-chat-loading)
-        (spy-on 'eca-chat--send-steered-prompt)
-        (spy-on 'eca-chat--send-queued-prompt)
-        (eca-chat--render-content
-         session buf "system" (list :type "progress" :state "finished") nil)))))
+        (eca-chat-test--finish-turn buf)))))
 
 (describe "eca-chat--turn-usage-line"
   (it "tells the model, the time, the output tokens, their speed and the cost"
@@ -7954,22 +7961,119 @@ named `_buf' when BODY does not use it."
               (expect (eca-chat-test--property-at (concat "/" name) 'eca-button-pill)
                       :to-be nil)))
         (kill-buffer buf)
-        (delete-file file))))
+        (delete-file file)))))
 
-  (it "keep the title of a URL a link rather than a pill"
-    (let ((buf (eca-chat-test--make-render-buffer)))
+(defun eca-chat-test--render-url (buf title url)
+  "Render into BUF the `url' content of a source at URL named TITLE."
+  (with-current-buffer buf
+    (eca-chat--render-content (make-eca--session) buf "assistant"
+                              (list :type "url" :title title :url url) nil)))
+
+(defun eca-chat-test--render-cited-turn (buf)
+  "Render into BUF a turn whose answer cites three sources, one twice.
+One of them has no title.  Return the text of BUF before its prompt,
+the turn not finished yet."
+  (let ((session (make-eca--session))
+        (eca-chat-stream-flush-interval nil))
+    (eca-chat-test--render-user-message buf "Weather in Kladno?" "u1")
+    (with-current-buffer buf
+      (eca-chat-test--render-assistant-text session buf "Sunny")
+      (eca-chat-test--render-url buf "Forecast" "https://forecast.example")
+      (eca-chat-test--render-assistant-text session buf ", windy later.")
+      (eca-chat-test--render-url buf "Wind map" "https://wind.example")
+      (eca-chat-test--render-url buf nil "https://radar.example")
+      (eca-chat-test--render-url buf "Forecast" "https://forecast.example"))
+    (eca-chat-test--history-text buf)))
+
+(defconst eca-chat-test--sources-re
+  "Sunny, windy later\\.\n\n🌐 Forecast\n🌐 Wind map\n🌐 https://radar\\.example\n"
+  "Regexp matching the answer of `eca-chat-test--render-cited-turn' and its sources.")
+
+(describe "sources cited by an answer"
+  (it "are listed once each under the answer when the turn finishes"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
       (unwind-protect
-          (eca-chat--with-current-buffer buf
-            ;; URLs go right after the last user message.
-            (setq-local eca-chat--last-user-message-pos (point-min))
-            (eca-chat--render-content
-             (make-eca--session) buf "assistant"
-             (list :type "url" :title "ECA docs" :url "https://eca.dev") nil)
-            (expect (eca-chat-test--property-at "ECA docs" 'eca-button-on-action)
-                    :to-be-truthy)
-            (expect (eca-chat-test--property-at "ECA docs" 'eca-button-pill)
+          (progn
+            (expect (eca-chat-test--render-cited-turn buf) :not :to-match "🌐")
+            (eca-chat-test--finish-turn buf)
+            (eca-chat-test--render-user-message buf "And tomorrow?" "u2")
+            (expect (eca-chat-test--history-text buf)
+                    :to-match (concat eca-chat-test--sources-re "\n"
+                                      eca-chat-test--header-re "And tomorrow\\?\n")))
+        (kill-buffer buf))))
+
+  (it "are listed under the answer of a stopped turn too"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+      (unwind-protect
+          (progn
+            (eca-chat-test--render-cited-turn buf)
+            (eca-chat-test--finish-turn buf 'stopping)
+            (expect (eca-chat-test--history-text buf)
+                    :to-match (concat eca-chat-test--sources-re "\\'")))
+        (kill-buffer buf))))
+
+  (it "are dropped when the next turn starts before theirs finished"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+      (unwind-protect
+          (with-current-buffer buf
+            (eca-chat-test--render-cited-turn buf)
+            (spy-on 'run-with-timer)
+            (eca-chat--set-chat-loading (make-eca--session) t)
+            (eca-chat-test--finish-turn buf)
+            (expect (eca-chat-test--history-text buf) :not :to-match "🌐"))
+        (kill-buffer buf))))
+
+  (it "open on RET or a click anywhere on their line"
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          (eca-buttons-allow-mouse nil))
+      (unwind-protect
+          (with-current-buffer buf
+            (eca-chat-test--render-cited-turn buf)
+            (eca-chat-test--finish-turn buf)
+            (spy-on 'browse-url)
+            (goto-char (point-min))
+            (search-forward "🌐 Wind map")
+            (dolist (pos (list (match-beginning 0) (1- (match-end 0))))
+              (expect (get-text-property pos 'pointer) :to-be 'hand)
+              (expect (get-text-property pos 'help-echo) :to-equal "https://wind.example")
+              (expect (mouse-on-link-p pos) :to-be-truthy)
+              (funcall (key-binding (kbd "RET") nil nil pos))
+              (funcall (key-binding [mouse-2] nil nil pos)))
+            (expect (spy-calls-all-args 'browse-url)
+                    :to-equal (make-list 4 '("https://wind.example")))
+            (expect (get-text-property (match-beginning 0) 'eca-button-pill)
                     :to-be nil))
-        (kill-buffer buf)))))
+        (kill-buffer buf))))
+
+  (it "stay out of the copy of the answer"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+      (unwind-protect
+          (with-current-buffer buf
+            (eca-chat-test--render-cited-turn buf)
+            (eca-chat-test--finish-turn buf)
+            (let ((range (eca-chat--copy-scope-range
+                          (eca-chat--latest-response-copy-scope))))
+              (expect (buffer-substring-no-properties (car range) (cdr range))
+                      :to-equal "Sunny, windy later.")))
+        (kill-buffer buf))))
+
+  (it "keep their title as sent and their help through fontification"
+    (with-temp-buffer
+      (let ((eca--chat-init-session (make-eca--session))
+            (eca--chat-init-skip-welcome t))
+        (eca-chat-mode)
+        (font-lock-set-defaults)
+        (eca-chat-test--render-url (current-buffer) "**Big** news" "https://news.example")
+        (eca-chat--insert-turn-sources)
+        (font-lock-ensure)
+        (goto-char (point-min))
+        (search-forward "🌐 **Big** news")
+        (expect (text-property-not-all (match-beginning 0) (match-end 0) 'invisible nil)
+                :to-be nil)
+        (expect (get-text-property (match-beginning 0) 'help-echo)
+                :to-equal "https://news.example")
+        (expect (get-text-property (match-beginning 0) 'mouse-face)
+                :to-be 'highlight)))))
 
 ;; ---------------------------------------------------------------------------
 ;; eca-chat--shell-command-state-face
