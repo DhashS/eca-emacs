@@ -6235,17 +6235,18 @@ SPACING-LINE-PREFIX build the approval prompt for the tool call id."
 
 (defun eca-chat--ensure-empty-line-before (pos)
   "Insert newlines at POS so that an empty line precedes it.
-Does nothing at the beginning of the buffer or when the previous line
-is already empty.  Used to separate a user message from the previous
-answer: blocks leave an empty line after themselves but not before,
-so the prompt otherwise glues to the end of the last response (#265)."
+Does nothing at the start of the chat, after the load-older control,
+or when the previous line is already empty.  Blocks, notices and user
+messages leave an empty line after themselves, this leaves one before
+them (#265).  Return the position after the inserted newlines."
   (save-excursion
     (goto-char pos)
-    (unless (bobp)
+    (unless (or (bobp) (get-text-property (1- pos) 'eca-chat-load-older))
       (cond
        ((not (bolp)) (eca-chat--insert "\n\n"))
        ((not (save-excursion (forward-line -1) (eolp)))
-        (eca-chat--insert "\n"))))))
+        (eca-chat--insert "\n"))))
+    (point)))
 
 (defun eca-chat--action-button (face label help callback)
   "Return the LABEL action, a button in FACE, of a line of the chat.
@@ -6556,10 +6557,17 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                 (unless eca-chat--insertion-point-override
                   (eca-chat--ensure-prompt-visible t)))))
            ("system"
-            (eca-chat--add-text-content
-             (propertize text
-                         'font-lock-face 'eca-chat-system-messages-face
-                         'line-height 20)))
+            ;; A notice is a block of its own.  Older servers pad it
+            ;; with empty lines, which the gaps around it replace.
+            (let ((text (string-trim text "\\(?:[ \t\r]*\n\\)+" "[ \t\r\n]+")))
+              (unless (string-empty-p text)
+                (eca-chat--ensure-empty-line-before
+                 (eca-chat--content-insertion-point))
+                (eca-chat--add-text-content
+                 (concat (propertize (concat text "\n")
+                                     'font-lock-face 'eca-chat-system-messages-face
+                                     'line-height 20)
+                         "\n")))))
            (_
             (if parent-tool-call-id
                 ;; Subagent: append assistant text to the parent tool call content
@@ -6931,7 +6939,12 @@ Must be called with `eca-chat--with-current-buffer' or equivalent."
                (setq-local eca-chat--progress-text "")
                (eca-chat--spinner-stop)
                (eca-chat--tool-call-elapsed-stop-all)
-               (eca-chat--add-text-content "\n")
+               ;; End the last line of the answer.  A block or notice
+               ;; ends with its own empty line, the next prompt adds one.
+               (unless (save-excursion
+                         (goto-char (eca-chat--content-insertion-point))
+                         (bolp))
+                 (eca-chat--add-text-content "\n"))
                (when (timerp eca-chat--fontify-timer)
                  (cancel-timer eca-chat--fontify-timer)
                  (setq eca-chat--fontify-timer nil))
@@ -7055,46 +7068,66 @@ of the message area so older pages stack above newer ones.  Subagent
 items (those carrying :parentChatId) are routed into their parent tool
 call exactly as the streaming path does.
 
-The live-turn marker `eca-chat--last-user-message-pos' is saved and
-restored so prepending older content does not move the scope used by the
-streaming renderer; fontification and table styling are applied to the
+The live-turn positions `eca-chat--last-user-message-pos' and
+`eca-chat--last-response-copy-start' are saved, restored and shifted by
+the prepended size, so prepending older content keeps the scope used by
+the streaming renderer; fontification and table styling are applied to the
 prepended region explicitly.  Callers are expected to re-apply
 `eca-chat--protect-non-prompt' afterwards."
   (eca-chat--with-current-buffer chat-buffer
     (let* ((roots (eca--session-workspace-folders session))
            (start (eca-chat--older-content-start))
            (m (copy-marker start t))
-           (saved-last-user-pos eca-chat--last-user-message-pos))
+           (saved-last-user-pos eca-chat--last-user-message-pos)
+           (saved-copy-start eca-chat--last-response-copy-start)
+           (saved-copy-kind eca-chat--last-response-copy-kind))
       (unwind-protect
           (let ((eca-chat--insertion-point-override m)
                 (eca-chat-stream-flush-interval nil))
-            (seq-do
-             (lambda (item)
-               (let ((role (plist-get item :role))
-                     (content (plist-get item :content))
-                     (parent-chat-id (plist-get item :parentChatId))
-                     (item-chat-id (plist-get item :chatId)))
-                 (if parent-chat-id
-                     (when-let* ((tool-call-id (gethash item-chat-id eca-chat--subagent-chat-id->tool-call-id)))
-                       (eca-chat--render-content session chat-buffer role content roots tool-call-id item-chat-id))
-                   (eca-chat--render-content session chat-buffer role content roots))))
-             contents))
+            ;; The labels of blocks starting the content below are
+            ;; empty overlays, which stay on what they start.
+            (eca-chat--with-overlays-pushed-past start
+              (seq-do
+               (lambda (item)
+                 (let ((role (plist-get item :role))
+                       (content (plist-get item :content))
+                       (parent-chat-id (plist-get item :parentChatId))
+                       (item-chat-id (plist-get item :chatId)))
+                   (if parent-chat-id
+                       (when-let* ((tool-call-id (gethash item-chat-id eca-chat--subagent-chat-id->tool-call-id)))
+                         (eca-chat--render-content session chat-buffer role content roots tool-call-id item-chat-id))
+                     (eca-chat--render-content session chat-buffer role content roots))))
+               contents)))
         (setq-local eca-chat--last-user-message-pos saved-last-user-pos)
-        ;; Separate the prepended block from the content below with a single
-        ;; newline: historical content has no trailing turn-end newline, so the
-        ;; last older line would otherwise glue to the first existing line.  A
-        ;; user message below keeps the empty line it is rendered with instead.
+        (setq-local eca-chat--last-response-copy-start saved-copy-start)
+        (setq-local eca-chat--last-response-copy-kind saved-copy-kind)
+        ;; Separate the prepended page from the content below: a block,
+        ;; a notice, an image or a user message there gets the empty
+        ;; line it is rendered with at the top, which it starts.  Text
+        ;; there only needs its own line, as historical content has no
+        ;; trailing turn-end newline.  Overlays starting there, like
+        ;; the label of a block, stay on what they start.
         (let ((pos (marker-position m)))
           (when (and (> pos (point-min))
                      (< pos (point-max)))
-            (cond
-             ((or (get-text-property pos 'eca-chat-user-message-header)
-                  (eq (get-text-property pos 'font-lock-face)
-                      'eca-chat-user-messages-face))
-              (eca-chat--ensure-empty-line-before pos))
-             ((and (not (eq (char-before pos) ?\n))
-                   (not (eq (char-after pos) ?\n)))
-              (save-excursion (goto-char pos) (insert "\n"))))))
+            (eca-chat--with-overlays-pushed-past pos
+              (cond
+               ((or (get-text-property pos 'eca-chat-user-message-header)
+                    (get-text-property pos 'eca-chat-image-header)
+                    (memq (get-text-property pos 'font-lock-face)
+                          '(eca-chat-user-messages-face
+                            eca-chat-system-messages-face))
+                    (-some (lambda (ov)
+                             (and (= (overlay-start ov) pos)
+                                  (overlay-get ov 'eca-chat--expandable-content-id)))
+                           (overlays-in pos (1+ pos))))
+                (eca-chat--ensure-empty-line-before pos))
+               ((and (not (eq (char-before pos) ?\n))
+                     (not (eq (char-after pos) ?\n)))
+                (save-excursion (goto-char pos) (insert "\n")))))))
+        ;; The saved positions are numbers, in the content below the
+        ;; page and its join.
+        (eca-chat--shift-saved-positions start (- (marker-position m) start))
         (let ((end (marker-position m)))
           (font-lock-ensure start end)
           (eca-chat--align-tables start)
