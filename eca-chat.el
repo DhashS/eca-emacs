@@ -4672,16 +4672,18 @@ select the resulting window."
 (defun eca-chat--source-line (url title)
   "Return the line of the source at URL named TITLE, cited by an answer.
 RET or a click anywhere on it opens URL, hovering it shows URL."
-  (let* ((line (eca-buttonize-link eca-chat-mode-map
-                                   (concat "🌐 " (if (string-empty-p (or title ""))
-                                                    url
-                                                  title))
-                                   (lambda () (browse-url url))))
+  (let* ((line (let ((eca-buttons-allow-mouse nil))
+                 (eca-buttonize-link eca-chat-mode-map
+                                     (concat "🌐 " (if (string-empty-p (or title ""))
+                                                      url
+                                                    title))
+                                     (lambda () (browse-url url)))))
          ;; Made for this line alone by `eca--buttonize'.
          (keymap (get-text-property 0 'keymap line)))
-    ;; A click opens it even when `eca-buttons-allow-mouse' is nil, as
-    ;; it opens the links in answers: `follow-link' makes a short
-    ;; `mouse-1' click a `mouse-2' one, a longer one still selects.
+    ;; A click opens it, whatever `eca-buttons-allow-mouse', as it opens
+    ;; the links in answers: `follow-link' makes a short `mouse-1'
+    ;; click a `mouse-2' one, a longer one still selects, which a
+    ;; `mouse-1' binding would not let it do.
     (define-key keymap [mouse-2] (lookup-key keymap (kbd "RET")))
     (add-text-properties 0 (length line)
                          (list 'follow-link t 'mouse-face 'highlight 'help-echo url)
@@ -4695,10 +4697,13 @@ sends them while the answer streams, as `url' contents.  The copy
 scope of the answer ends before them, see `eca-chat-copy-at-point'."
   (when-let* ((sources (reverse eca-chat--turn-sources)))
     (setq-local eca-chat--turn-sources nil)
+    ;; The scope ends after the empty line, not on the end of a table
+    ;; ending the answer, which its alignment inserts again, as the
+    ;; scope would then end before it.
+    (eca-chat--ensure-empty-line-before (eca-chat--content-insertion-point))
     (eca-chat--refresh-copy-scopes)
     (setq-local eca-chat--last-response-copy-start nil)
     (setq-local eca-chat--last-response-copy-kind 'break)
-    (eca-chat--ensure-empty-line-before (eca-chat--content-insertion-point))
     ;; Like answer text, the list leaves its last line open.  Its
     ;; titles show as sent, not as markdown, which would drop their
     ;; hover help and highlight too.

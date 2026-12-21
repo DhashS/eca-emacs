@@ -8024,37 +8024,71 @@ the turn not finished yet."
         (kill-buffer buf))))
 
   (it "open on RET or a click anywhere on their line"
-    (let ((buf (eca-chat-test--make-live-render-buffer ""))
-          (eca-buttons-allow-mouse nil))
-      (unwind-protect
-          (with-current-buffer buf
-            (eca-chat-test--render-cited-turn buf)
-            (eca-chat-test--finish-turn buf)
-            (spy-on 'browse-url)
-            (goto-char (point-min))
-            (search-forward "🌐 Wind map")
-            (dolist (pos (list (match-beginning 0) (1- (match-end 0))))
-              (expect (get-text-property pos 'pointer) :to-be 'hand)
-              (expect (get-text-property pos 'help-echo) :to-equal "https://wind.example")
-              (expect (mouse-on-link-p pos) :to-be-truthy)
-              (funcall (key-binding (kbd "RET") nil nil pos))
-              (funcall (key-binding [mouse-2] nil nil pos)))
-            (expect (spy-calls-all-args 'browse-url)
-                    :to-equal (make-list 4 '("https://wind.example")))
-            (expect (get-text-property (match-beginning 0) 'eca-button-pill)
-                    :to-be nil))
-        (kill-buffer buf))))
+    (dolist (eca-buttons-allow-mouse '(nil t))
+      (let ((buf (eca-chat-test--make-live-render-buffer "")))
+        (unwind-protect
+            (with-current-buffer buf
+              (eca-chat-test--render-cited-turn buf)
+              (eca-chat-test--finish-turn buf)
+              (spy-on 'browse-url)
+              (goto-char (point-min))
+              (search-forward "🌐 Wind map")
+              (dolist (pos (list (match-beginning 0) (1- (match-end 0))))
+                (expect (get-text-property pos 'pointer) :to-be 'hand)
+                (expect (get-text-property pos 'help-echo) :to-equal "https://wind.example")
+                (expect (mouse-on-link-p pos) :to-be-truthy)
+                ;; A short click is a `mouse-2' one, a long press selects.
+                (expect (lookup-key (get-text-property pos 'keymap) [mouse-1]) :to-be nil)
+                (funcall (key-binding (kbd "RET") nil nil pos))
+                (funcall (key-binding [mouse-2] nil nil pos)))
+              (expect (spy-calls-all-args 'browse-url)
+                      :to-equal (make-list 4 '("https://wind.example")))
+              (expect (get-text-property (match-beginning 0) 'eca-button-pill)
+                      :to-be nil))
+          (kill-buffer buf)))))
 
   (it "stay out of the copy of the answer"
-    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          kill-ring
+          kill-ring-yank-pointer)
       (unwind-protect
           (with-current-buffer buf
             (eca-chat-test--render-cited-turn buf)
             (eca-chat-test--finish-turn buf)
-            (let ((range (eca-chat--copy-scope-range
-                          (eca-chat--latest-response-copy-scope))))
-              (expect (buffer-substring-no-properties (car range) (cdr range))
-                      :to-equal "Sunny, windy later.")))
+            (goto-char (point-min))
+            (search-forward "Sunny")
+            (eca-chat-copy-at-point)
+            (expect (current-kill 0 t) :to-equal "Sunny, windy later."))
+        (kill-buffer buf))))
+
+  (it "leave a table ending the answer in its copy"
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          (session (make-eca--session))
+          (eca-chat-stream-flush-interval nil)
+          kill-ring
+          kill-ring-yank-pointer)
+      (unwind-protect
+          (with-current-buffer buf
+            (eca-chat-test--render-user-message buf "Wind?" "u1")
+            (eca-chat-test--render-assistant-text
+             session buf "Wind:\n\n| Day | Speed |\n|---|---|\n| Mon | 5 |")
+            (eca-chat-test--render-url buf "Wind map" "https://wind.example")
+            ;; Finished with the alignment of the table, which inserts
+            ;; it again.
+            (setq-local eca-chat--chat-loading t)
+            (dolist (fn '(eca-chat--refresh-progress eca-chat--set-chat-loading
+                          eca-chat--send-steered-prompt eca-chat--send-queued-prompt))
+              (spy-on fn))
+            (eca-chat--render-content
+             session buf "system" (list :type "progress" :state "finished") nil)
+            (goto-char (point-min))
+            (search-forward "Wind:")
+            (let ((answer (buffer-substring-no-properties
+                           (match-beginning 0)
+                           (progn (search-forward "Mon") (line-end-position)))))
+              (expect answer :not :to-match "|---|")
+              (eca-chat-copy-at-point)
+              (expect (current-kill 0 t) :to-equal answer)))
         (kill-buffer buf))))
 
   (it "keep their title as sent and their help through fontification"
