@@ -4282,7 +4282,7 @@ QUESTION is a pending question plist, or (:tool-call-id ID)."
     (dolist (case '(("user" (:type "text" :text "new question" :contentId "u9")
                      "\n\nYou[^\n]*\nnew question\n\n\n")
                     ("system" (:type "text" :text "Compacted chat")
-                     "\n\nCompacted chat\n\n\n")
+                     "\n\nCompacted chat\n\n")
                     ("assistant" (:type "reasonStarted" :id "r9")
                      "\n\nThinking\\.\\.\\.\n\n\n")
                     ("assistant" (:type "text" :text "new text")
@@ -4320,6 +4320,25 @@ QUESTION is a pending question plist, or (:tool-call-id ID)."
                                                         (+ 3 (overlay-start ov)))
                         :to-match "\\`\\(You\\|Thi\\)")))
           (kill-buffer buf)))))
+
+  (it "leaves an empty line between a notice ending an older page and text"
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          (session (make-eca--session))
+          (eca-chat-stream-flush-interval nil))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (spy-on 'eca--session-workspace-folders :and-return-value nil)
+            (spy-on 'font-lock-ensure)
+            (spy-on 'eca-chat--align-tables)
+            (spy-on 'eca-chat--beautify-tables)
+            (eca-chat-test--render-assistant-text session buf "Picking up.")
+            (eca-chat--render-history-contents
+             session buf
+             (list '(:role "assistant" :content (:type "text" :text "old answer"))
+                   '(:role "system" :content (:type "text" :text "Auto-compacted chat"))))
+            (expect (eca-chat-test--history-text buf)
+                    :to-equal "old answer\n\nAuto-compacted chat\n\nPicking up.\n"))
+        (kill-buffer buf))))
 
   (it "restores eca-chat--last-user-message-pos after prepending"
     (with-temp-buffer
@@ -4600,6 +4619,23 @@ When FINISH? is non-nil, then its `finished' progress, as live."
                     :to-match (concat "\\`Done\\.\n" eca-chat-test--turn-usage-re
                                       "\n\nCompacted chat\n\n"
                                       eca-chat-test--header-re "next question\n")))
+        (kill-buffer buf))))
+
+  (it "ends a turn with a compaction label like with an answer"
+    ;; The label comes after the turn finished.
+    (let ((buf (eca-chat-test--make-live-render-buffer ""))
+          (eca-chat-stream-flush-interval nil)
+          (eca-chat-turn-usage-format nil))
+      (unwind-protect
+          (progn
+            (eca-chat-test--render-turn buf "Done." t)
+            (let ((answer-end (eca-chat-test--history-text buf)))
+              (eca-chat--with-current-buffer buf
+                (eca-chat--render-content (make-eca--session) buf "system"
+                                          (list :type "text" :text "Compacted chat") nil))
+              (expect (eca-chat-test--history-text buf)
+                      :to-equal (concat "Done.\n\nCompacted chat"
+                                        (string-remove-prefix "Done." answer-end)))))
         (kill-buffer buf)))))
 
 (describe "eca-chat--render-content user message layout (issue #265)"
