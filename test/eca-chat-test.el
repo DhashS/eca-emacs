@@ -4954,18 +4954,43 @@ When FINISH? is non-nil, then its `finished' progress, as live."
                     :to-equal (eca-chat-test--content-indent "sub-1")))
         (kill-buffer buf)))))
 
+(defun eca-chat-test--visible-text (start end)
+  "Return the text from START to END as shown, without hidden text."
+  (let ((pos start)
+        (shown nil))
+    (while (< pos end)
+      (let ((next (next-single-char-property-change pos 'invisible nil end)))
+        (unless (invisible-p pos)
+          (push (buffer-substring-no-properties pos next) shown))
+        (setq pos next)))
+    (apply #'concat (nreverse shown))))
+
 (defun eca-chat-test--visible-history-text (buf)
   "Return BUF text before the prompt area as shown, without hidden text."
   (with-current-buffer buf
-    (let ((pos (point-min))
-          (end (eca-chat--prompt-area-start-point))
-          (shown nil))
-      (while (< pos end)
-        (let ((next (next-single-char-property-change pos 'invisible nil end)))
-          (unless (invisible-p pos)
-            (push (buffer-substring-no-properties pos next) shown))
-          (setq pos next)))
-      (apply #'concat (nreverse shown)))))
+    (eca-chat-test--visible-text (point-min) (eca-chat--prompt-area-start-point))))
+
+(defun eca-chat-test--screen-lines (buf)
+  "Return the lines of BUF before the prompt area, as a window shows them.
+The display engine tells where each line ends, through
+`vertical-motion', so that CI checks the layout with each Emacs."
+  (with-current-buffer buf
+    (save-excursion
+      (goto-char (point-min))
+      (let ((end (eca-chat--prompt-area-start-point))
+            (lines nil))
+        (while (< (point) end)
+          (let ((start (point)))
+            (vertical-motion 1)
+            (push (string-remove-suffix
+                   "\n" (eca-chat-test--visible-text start (min (point) end)))
+                  lines)))
+        (nreverse lines)))))
+
+(defun eca-chat-test--shown-lines (buf)
+  "Return the lines of the visible history text of BUF."
+  (split-string (string-remove-suffix "\n" (eca-chat-test--visible-history-text buf))
+                "\n"))
 
 (defun eca-chat-test--hidden-gaps (buf)
   "Return how many empty lines between blocks BUF hides."
@@ -4998,6 +5023,9 @@ When FINISH? is non-nil, then its `finished' progress, as live."
                                       "Calling tool: [^\n]*\n"
                                       "Thought 3s\n\n"
                                       "The bug is in foo\\.clj\\.\n\\'"))
+            ;; A window shows them so.
+            (expect (eca-chat-test--screen-lines buf)
+                    :to-equal (eca-chat-test--shown-lines buf))
             ;; A visible newline ends the line before each label, so
             ;; that its line starts with the label, whose `line-prefix'
             ;; draws the bar and chevron.
@@ -5026,12 +5054,16 @@ When FINISH? is non-nil, then its `finished' progress, as live."
               (expect (eca-chat-test--visible-history-text buf)
                       :to-match "[^\n]\n\nCalling tool: [^\n]*\n\n\n\\'")
               (expect (eca-chat-test--block-shown "t2") :to-match "Tool: testTool")
+              (expect (eca-chat-test--screen-lines buf)
+                      :to-equal (eca-chat-test--shown-lines buf))
               (eca-chat--expandable-content-toggle "t2" t t)
               (expect (eca-chat-test--hidden-gaps buf) :to-equal 2)
               (expect (eca-chat-test--visible-history-text buf)
                       :to-match (concat "\\`Calling tool: [^\n]*\n"
                                         "Calling tool: [^\n]*\n"
-                                        "Calling tool: [^\n]*\n\n")))
+                                        "Calling tool: [^\n]*\n\n"))
+              (expect (eca-chat-test--screen-lines buf)
+                      :to-equal (eca-chat-test--shown-lines buf)))
             (expect (eca-chat-test--expandable-ids buf) :to-equal '("t1" "t2" "t3"))
             ;; Its neighbors still open and close.
             (eca-chat--expandable-content-toggle "t3" t nil)
@@ -5140,6 +5172,8 @@ When FINISH? is non-nil, then its `finished' progress, as live."
                       :to-match "Thinking\\.\\.\\.\nCalling tool: [^\n]*\n\n")
               (expect (eca-chat-test--visible-history-text buf)
                       :to-match "\n\nCalling tool: [^\n]*\n\n\n\\'")
+              (expect (eca-chat-test--screen-lines buf)
+                      :to-equal (eca-chat-test--shown-lines buf))
               (eca-chat--expandable-content-toggle "sub-1" t t)
               (expect (eca-chat-test--hidden-gaps buf) :to-equal 1)))
         (kill-buffer buf))))
