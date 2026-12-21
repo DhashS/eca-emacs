@@ -3497,8 +3497,7 @@ characters as part of the URL."
 
       ;; check is inside a expandable text
       ((eca-chat--expandable-content-at-point)
-       (let ((ov (eca-chat--expandable-content-at-point)))
-         (eca-chat--expandable-content-toggle (overlay-get ov 'eca-chat--expandable-content-id))))
+       (eca-chat--expandable-toggle-at-point (eca-chat--expandable-content-at-point)))
 
       ;; follow markdown link [text](url) or a bare URL, even when the URL
       ;; is wrapped in emphasis like **https://...** (face is then a list,
@@ -3540,7 +3539,7 @@ characters as part of the URL."
    ;; expandable toggle
    ((eca-chat--expandable-content-at-point)
     (eca-chat--allow-write
-     (eca-chat--expandable-content-toggle (overlay-get (eca-chat--expandable-content-at-point) 'eca-chat--expandable-content-id))))
+     (eca-chat--expandable-toggle-at-point (eca-chat--expandable-content-at-point))))
 
    ;; context completion
    ((and (eca-chat--prompt-context-field-ov)

@@ -5084,7 +5084,21 @@ The display engine tells where each line ends, through
             (dolist (at-point '(eca-chat--expandable-content-at-point
                                 eca-chat--expandable-content-at-point-dwim))
               (expect (overlay-get (funcall at-point) 'eca-chat--expandable-content-id)
-                      :to-equal "t1")))
+                      :to-equal "t1"))
+            ;; TAB or RET there opens it, then closes it, the prompt
+            ;; staying unsent.
+            (spy-on 'eca-session :and-return-value session)
+            (spy-on 'eca-chat--send-prompt)
+            (eca-chat--set-prompt "Not yet")
+            (dolist (key '(eca-chat--key-pressed-tab eca-chat--key-pressed-return))
+              (goto-char (eca-chat-test--block-start buf "t1"))
+              (move-end-of-line 1)
+              (dolist (open? '(t nil))
+                (call-interactively key)
+                (expect (overlay-get (eca-chat--get-expandable-content "t1")
+                                     'eca-chat--expandable-content-toggle)
+                        :to-be open?)))
+            (expect 'eca-chat--send-prompt :not :to-have-been-called))
         (kill-buffer buf))))
 
   (it "keeps a block stacked when its label changes"

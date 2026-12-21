@@ -424,6 +424,17 @@ newline, see `eca-chat--expandable-restack-after'."
   (-first (-lambda (ov) (overlay-get ov 'eca-chat--expandable-content-id))
           (overlays-in (eca-chat--expandable-line-start) (point))))
 
+(defun eca-chat--expandable-toggle-at-point (ov)
+  "Toggle the block of OV, the label overlay of the line at point.
+Point can be past a stacked label, after the newline hidden there,
+where opening the block puts its content: point then goes back to
+the end of the label, so that the next key closes the block."
+  (let* ((ov-content (overlay-get ov 'eca-chat--expandable-content-ov-content))
+         (past-label? (and ov-content (>= (point) (overlay-start ov-content)))))
+    (eca-chat--expandable-content-toggle (overlay-get ov 'eca-chat--expandable-content-id))
+    (when past-label?
+      (goto-char (1- (overlay-start ov-content))))))
+
 (defun eca-chat--expandable-content-at-point-dwim ()
   "Return the most specific expandable block overlay for point.
 
