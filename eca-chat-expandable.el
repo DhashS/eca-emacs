@@ -266,6 +266,39 @@ STRING's), exceeds `eca-chat-expandable-block-fontify-max-length'."
         (propertize string 'line-prefix indent 'wrap-prefix indent 'eca-no-fontify t)
       (propertize string 'line-prefix indent 'wrap-prefix indent))))
 
+(defun eca-chat--expandable-fence-tail (ov-content hide?)
+  "Hide the prefix of a code fence ending the content of OV-CONTENT.
+Markdown hides a closing code fence with its newline, see
+`markdown-hide-markup'.  Ending the content, the fence then joins the
+empty line closing the block on one line, which would start with the
+prefix of the fence, the bar of the block alone.  With HIDE?, the
+markup hides that prefix too, but the start of the empty line, the bar
+of a parent.  Without, it shows it again, before content goes after
+the fence."
+  (let ((start (overlay-start ov-content))
+        (end (overlay-end ov-content)))
+    (when (and end (< start end) (eq (char-before end) ?\n))
+      (save-excursion
+        (goto-char (1- end))
+        (let* ((bol (max start (line-beginning-position)))
+               (prefix (get-text-property bol 'line-prefix)))
+          (when (and (stringp prefix)
+                     (< bol (1- end))
+                     (or (not hide?)
+                         (string-match-p "\\`[ \t]*\\(?:```\\|~~~\\)[ \t]*\\'"
+                                         (buffer-substring-no-properties bol (1- end)))))
+            (let ((new (copy-sequence prefix))
+                  (keep (min (length prefix)
+                             (length (or (and (< end (point-max))
+                                              (get-text-property end 'line-prefix))
+                                         "")))))
+              (if hide?
+                  (put-text-property keep (length new) 'invisible 'markdown-markup new)
+                (remove-text-properties 0 (length new) '(invisible nil) new))
+              (unless (equal-including-properties new prefix)
+                (with-silent-modifications
+                  (put-text-property bol (1- end) 'line-prefix new))))))))))
+
 ;;;; Faces
 
 (defface eca-chat-expandable-block-1-face
@@ -1003,6 +1036,7 @@ NESTED-PROPS is a plist with :parent-id and :label-indent for nested blocks."
           (bar-face (eca-chat--expandable-bar-face label))
           (icons (eca-chat--make-expandable-icons icon-face label-indent bar-face)))
     (save-excursion
+      (eca-chat--expandable-fence-tail parent-content-ov nil)
       (goto-char (overlay-end parent-content-ov))
       ;; An empty line before the child, unless it is the first thing
       ;; in the parent.  It carries the bar of the parent.
@@ -1201,6 +1235,7 @@ in parent."
                   ;; Appended in place of the closing line, which goes
                   ;; back after it unless it ends a line.
                   (let ((end (overlay-end ov-content)))
+                    (eca-chat--expandable-fence-tail ov-content nil)
                     (when (and (> end (overlay-start ov-content))
                                (get-text-property (1- end) 'eca-chat--expandable-closing))
                       (delete-region (1- end) end))
@@ -1209,6 +1244,7 @@ in parent."
                       (eca-chat--insert delta)
                       (unless (bolp)
                         (eca-chat--insert (eca-chat--expandable-closing-line ov-content)))
+                      (eca-chat--expandable-fence-tail ov-content t)
                       (eca-chat--expandable-paint-content
                        ov-label insert-start (overlay-end ov-content))))
                 (progn
@@ -1217,6 +1253,7 @@ in parent."
                   (eca-chat--insert delta)
                   (unless (bolp)
                     (eca-chat--insert (eca-chat--expandable-closing-line ov-content)))
+                  (eca-chat--expandable-fence-tail ov-content t)
                   (eca-chat--expandable-paint-content
                    ov-label (overlay-start ov-content) (overlay-end ov-content)))))))
         ;; When nested, sync the updated label back to parent's child spec
@@ -1316,7 +1353,8 @@ If FORCE? decide to CLOSE? or not."
                   ;; Content ending a line, or a child, needs no closing line.
                   (goto-char (overlay-end ov-content))
                   (unless (bolp)
-                    (eca-chat--insert (eca-chat--expandable-closing-line ov-content))))
+                    (eca-chat--insert (eca-chat--expandable-closing-line ov-content)))
+                  (eca-chat--expandable-fence-tail ov-content t))
                 (overlay-put ov-content 'face
                              (eca-chat--expandable-block-face
                               (overlay-get ov-content 'eca-chat--expandable-block-nested)

@@ -4800,6 +4800,69 @@ When FINISH? is non-nil, then its `finished' progress, as live."
             (expect (eca-chat-test--history-text buf) :to-equal "Answer\n\nMore\n\n"))
         (kill-buffer buf)))))
 
+(defun eca-chat-test--fence-prefix (id)
+  "Return the `line-prefix' of the code fence ending the content of block ID."
+  (save-excursion
+    (goto-char (overlay-end (eca-chat-test--block-ov-content id)))
+    (re-search-backward "^```$")
+    (get-text-property (point) 'line-prefix)))
+
+(describe "eca-chat--expandable-fence-tail"
+  ;; Markdown hides a closing code fence with its newline: ending the
+  ;; content, the fence joins the empty line after the block, which
+  ;; would start with the bar of the block alone.
+  (it "hides the bar of a code fence ending an open block with the markup"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (eca-chat--add-expandable-content
+             "b1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
+             "Tool: edit\n```diff\n-a\n+b\n```")
+            (eca-chat--expandable-content-toggle "b1" t nil)
+            (let ((prefix (eca-chat-test--fence-prefix "b1")))
+              (expect (text-property-not-all 0 (length prefix) 'invisible 'markdown-markup prefix)
+                      :to-be nil))
+            ;; Content going after the fence shows it again.
+            (eca-chat--update-expandable-content "b1" nil "\nmore" t)
+            (let ((prefix (eca-chat-test--fence-prefix "b1")))
+              (expect (text-property-any 0 (length prefix) 'invisible 'markdown-markup prefix)
+                      :to-be nil)))
+        (kill-buffer buf))))
+
+  (it "keeps the bar of the parent there, as the empty line has it"
+    (let ((buf (eca-chat-test--make-render-buffer))
+          (session (make-eca--session)))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (eca-chat-test--subagent-block "sub-1")
+            (eca-chat--update-expandable-content
+             "c1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
+             "```diff\n-a\n```" nil "sub-1")
+            (eca-chat--expandable-content-toggle "sub-1" t nil)
+            (eca-chat--expandable-content-toggle "c1" t nil)
+            (let ((prefix (eca-chat-test--fence-prefix "c1"))
+                  (parent (length (eca-chat--expandable-parent-prefix "sub-1"))))
+              (expect (text-property-any 0 parent 'invisible 'markdown-markup prefix)
+                      :to-be nil)
+              (expect (text-property-not-all parent (length prefix) 'invisible 'markdown-markup prefix)
+                      :to-be nil)))
+        (kill-buffer buf))))
+
+  (it "shows it again when a nested block goes after the fence"
+    (let ((buf (eca-chat-test--make-render-buffer))
+          (session (make-eca--session)))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (eca-chat-test--subagent-block "sub-1")
+            (eca-chat--expandable-content-toggle "sub-1" t nil)
+            (eca-chat--update-expandable-content "sub-1" nil "\n```\ncode\n```" t)
+            (eca-chat-test--render-assistant
+             session buf (eca-chat-test--tool-call-content "toolCallRun" "c1") "sub-1")
+            (let ((prefix (eca-chat-test--fence-prefix "sub-1")))
+              (expect (text-property-any 0 (length prefix) 'invisible 'markdown-markup prefix)
+                      :to-be nil)))
+        (kill-buffer buf)))))
+
 (defun eca-chat-test--expandable-ids (buf)
   "Return the ids of the expandable blocks in BUF, in buffer order."
   (with-current-buffer buf
