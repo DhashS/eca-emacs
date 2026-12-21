@@ -270,20 +270,18 @@ STRING's), exceeds `eca-chat-expandable-block-fontify-max-length'."
       (propertize string 'line-prefix indent 'wrap-prefix indent))))
 
 (defun eca-chat--expandable-fence-tail (ov-content hide?)
-  "Hide the prefix of a code fence ending the content of OV-CONTENT.
+  "Give a code fence ending the content of OV-CONTENT the next line's prefix.
 Markdown hides a closing code fence with its newline, see
-`markdown-hide-markup'.  Ending the content, the fence then joins the
-empty line closing the block on one line, which would start with the
-prefix of the fence, the bar of the block alone.  With HIDE?, the
-markup hides that prefix too, but the start of the empty line, the bar
-of a parent.  Without, it shows it again, before content goes after
-the fence."
+`markdown-hide-markup', so the fence and the empty line after the
+block show as one line, which starts with the prefix of the fence: the
+bar of the block.  With HIDE?, the fence takes the prefix of the line
+after the block, a parent's bar or none.  Without, it gets its own
+back, before content goes after it."
   (let ((start (overlay-start ov-content))
         (end (overlay-end ov-content)))
+    ;; It runs on each chunk appended to an open block: what can't end
+    ;; with a fence, or wasn't given another prefix, stops here.
     (when (and end (< start end) (eq (char-before end) ?\n)
-               ;; It runs on each chunk appended to an open block: what
-               ;; can't end with a fence, or has no hidden prefix, stops
-               ;; here, before the whole last line is looked at.
                (if hide?
                    (memq (save-excursion
                            (goto-char (1- end))
@@ -295,27 +293,24 @@ the fence."
       (save-excursion
         (goto-char (1- end))
         (let* ((bol (max start (line-beginning-position)))
-               (prefix (get-text-property bol 'line-prefix)))
-          (when (and (stringp prefix)
-                     (< bol (1- end))
-                     (or (not hide?)
-                         ;; Markdown hides no fence of content too long
-                         ;; to fontify.
-                         (and (not (get-text-property bol 'eca-no-fontify))
-                              (progn
-                                (goto-char bol)
-                                (looking-at-p "[ \t]*\\(?:`\\{3,\\}\\|~\\{3,\\}\\)[ \t]*$")))))
-            (let ((new (copy-sequence prefix))
-                  (keep (min (length prefix)
-                             (length (or (and (< end (point-max))
-                                              (get-text-property end 'line-prefix))
-                                         "")))))
-              (if hide?
-                  (put-text-property keep (length new) 'invisible 'markdown-markup new)
-                (remove-text-properties 0 (length new) '(invisible nil) new))
-              (unless (equal-including-properties new prefix)
-                (with-silent-modifications
-                  (put-text-property bol (1- end) 'line-prefix new))))))))))
+               (own (get-text-property bol 'eca-chat--expandable-fence-prefix)))
+          (with-silent-modifications
+            (cond
+             ((not hide?)
+              (when own
+                (remove-text-properties bol (1- end) '(eca-chat--expandable-fence-prefix nil))
+                (put-text-property bol (1- end) 'line-prefix own)))
+             ((and (not own)
+                   (< bol (1- end))
+                   ;; Markdown hides no fence of content too long to fontify.
+                   (not (get-text-property bol 'eca-no-fontify))
+                   (progn (goto-char bol)
+                          (looking-at-p "[ \t]*\\(?:`\\{3,\\}\\|~\\{3,\\}\\)[ \t]*$")))
+              ;; Kept on the fence, gone with it when the block closes.
+              (put-text-property bol (1- end) 'eca-chat--expandable-fence-prefix
+                                 (get-text-property bol 'line-prefix))
+              (put-text-property bol (1- end) 'line-prefix
+                                 (get-text-property end 'line-prefix))))))))))
 
 ;;;; Faces
 

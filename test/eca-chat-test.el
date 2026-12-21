@@ -4868,11 +4868,16 @@ When FINISH? is non-nil, then its `finished' progress, as live."
     (re-search-backward "^\\(?:```+\\|~~~+\\)$")
     (get-text-property (point) 'line-prefix)))
 
+(defun eca-chat-test--content-indent (id)
+  "Return the prefix of the content lines of block ID, as plain text."
+  (substring-no-properties
+   (overlay-get (eca-chat-test--block-ov-content id) 'eca-chat--expandable-content-indent)))
+
 (describe "eca-chat--expandable-fence-tail"
   ;; Markdown hides a closing code fence with its newline: ending the
   ;; content, the fence joins the empty line after the block, which
-  ;; would start with the bar of the block alone.
-  (it "hides the bar of a code fence ending an open block with the markup"
+  ;; would start with the bar of the block.
+  (it "gives a code fence ending an open block the prefix of the line after it"
     (let ((buf (eca-chat-test--make-live-render-buffer "")))
       (unwind-protect
           (eca-chat--with-current-buffer buf
@@ -4880,17 +4885,27 @@ When FINISH? is non-nil, then its `finished' progress, as live."
              "b1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
              "Tool: edit\n```diff\n-a\n+b\n```")
             (eca-chat--expandable-content-toggle "b1" t nil)
-            (let ((prefix (eca-chat-test--fence-prefix "b1")))
-              (expect (text-property-not-all 0 (length prefix) 'invisible 'markdown-markup prefix)
-                      :to-be nil))
-            ;; Content going after the fence shows it again.
+            (expect (eca-chat-test--fence-prefix "b1") :to-be nil)
+            ;; Content going after the fence gives it its own back.
             (eca-chat--update-expandable-content "b1" nil "\nmore" t)
-            (let ((prefix (eca-chat-test--fence-prefix "b1")))
-              (expect (text-property-any 0 (length prefix) 'invisible 'markdown-markup prefix)
-                      :to-be nil)))
+            (expect (substring-no-properties (eca-chat-test--fence-prefix "b1"))
+                    :to-equal (eca-chat-test--content-indent "b1")))
         (kill-buffer buf))))
 
-  (it "hides it for any fence markdown hides, not for content too long to fontify"
+  (it "gives it again when the block opens again"
+    (let ((buf (eca-chat-test--make-live-render-buffer "")))
+      (unwind-protect
+          (eca-chat--with-current-buffer buf
+            (eca-chat--add-expandable-content
+             "b1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
+             "```diff\n-a\n```")
+            (dotimes (_ 2)
+              (eca-chat--expandable-content-toggle "b1" t nil)
+              (expect (eca-chat-test--fence-prefix "b1") :to-be nil)
+              (eca-chat--expandable-content-toggle "b1" t t)))
+        (kill-buffer buf))))
+
+  (it "does it for any fence markdown hides, not for content too long to fontify"
     (dolist (case '(("````md\n-a\n````" nil t)
                     ("~~~\n-a\n~~~" nil t)
                     ("```\n-a\n```" 5 nil)))
@@ -4902,17 +4917,14 @@ When FINISH? is non-nil, then its `finished' progress, as live."
                "b1" (propertize "Editing" 'font-lock-face 'eca-chat-mcp-tool-call-label-face)
                (nth 0 case))
               (eca-chat--expandable-content-toggle "b1" t nil)
-              (let ((prefix (eca-chat-test--fence-prefix "b1")))
-                (expect (not (text-property-not-all 0 (length prefix)
-                                                    'invisible 'markdown-markup prefix))
-                        :to-be (nth 2 case)))
+              (expect (null (eca-chat-test--fence-prefix "b1")) :to-be (nth 2 case))
               ;; Its closing line is left unfontified with it.
               (expect (get-text-property (1- (overlay-end (eca-chat-test--block-ov-content "b1")))
                                          'eca-no-fontify)
                       :to-be (and (nth 1 case) t)))
           (kill-buffer buf)))))
 
-  (it "keeps the bar of the parent there, as the empty line has it"
+  (it "gives it the bar of the parent, as the empty line has it"
     (let ((buf (eca-chat-test--make-render-buffer))
           (session (make-eca--session)))
       (unwind-protect
@@ -4923,15 +4935,11 @@ When FINISH? is non-nil, then its `finished' progress, as live."
              "```diff\n-a\n```" nil "sub-1")
             (eca-chat--expandable-content-toggle "sub-1" t nil)
             (eca-chat--expandable-content-toggle "c1" t nil)
-            (let ((prefix (eca-chat-test--fence-prefix "c1"))
-                  (parent (length (eca-chat--expandable-parent-prefix "sub-1"))))
-              (expect (text-property-any 0 parent 'invisible 'markdown-markup prefix)
-                      :to-be nil)
-              (expect (text-property-not-all parent (length prefix) 'invisible 'markdown-markup prefix)
-                      :to-be nil)))
+            (expect (substring-no-properties (eca-chat-test--fence-prefix "c1"))
+                    :to-equal (substring-no-properties (eca-chat--expandable-parent-prefix "sub-1"))))
         (kill-buffer buf))))
 
-  (it "shows it again when a nested block goes after the fence"
+  (it "gives it its own back when a nested block goes after the fence"
     (let ((buf (eca-chat-test--make-render-buffer))
           (session (make-eca--session)))
       (unwind-protect
@@ -4939,11 +4947,11 @@ When FINISH? is non-nil, then its `finished' progress, as live."
             (eca-chat-test--subagent-block "sub-1")
             (eca-chat--expandable-content-toggle "sub-1" t nil)
             (eca-chat--update-expandable-content "sub-1" nil "\n```\ncode\n```" t)
+            (expect (eca-chat-test--fence-prefix "sub-1") :to-be nil)
             (eca-chat-test--render-assistant
              session buf (eca-chat-test--tool-call-content "toolCallRun" "c1") "sub-1")
-            (let ((prefix (eca-chat-test--fence-prefix "sub-1")))
-              (expect (text-property-any 0 (length prefix) 'invisible 'markdown-markup prefix)
-                      :to-be nil)))
+            (expect (substring-no-properties (eca-chat-test--fence-prefix "sub-1"))
+                    :to-equal (eca-chat-test--content-indent "sub-1")))
         (kill-buffer buf)))))
 
 (defun eca-chat-test--expandable-ids (buf)
